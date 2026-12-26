@@ -123,6 +123,7 @@ static inline __m128 vec4_mul_m4x4(const __m128& a, const Mat4x4& B)
 
 // ----------------------------------------------------------------------------
 
+#ifdef __AVX__
 static inline __m256 avx_vec4_mul_m4x4(const __m256& a, const Mat4x4& B)
 {
 	__m256 result;
@@ -133,6 +134,7 @@ static inline __m256 avx_vec4_mul_m4x4(const __m256& a, const Mat4x4& B)
 
 	return result;
 }
+#endif
 
 // ----------------------------------------------------------------------------
 
@@ -151,21 +153,21 @@ static void givens_coeffs_sym(__m128& c_result, __m128& s_result, const Mat4x4& 
 {
 	__m128 simd_pp = _mm_set_ps(
 		0.f,
-		vtav.row[a].m128_f32[a],
-		vtav.row[a].m128_f32[a],
-		vtav.row[a].m128_f32[a]);
+		vtav.m[a][a],
+		vtav.m[a][a],
+		vtav.m[a][a]);
 
 	__m128 simd_pq = _mm_set_ps(
 		0.f,
-		vtav.row[a].m128_f32[b],
-		vtav.row[a].m128_f32[b],
-		vtav.row[a].m128_f32[b]);
+		vtav.m[a][b],
+		vtav.m[a][b],
+		vtav.m[a][b]);
 
 	__m128 simd_qq = _mm_set_ps(
 		0.f,
-		vtav.row[b].m128_f32[b],
-		vtav.row[b].m128_f32[b],
-		vtav.row[b].m128_f32[b]);
+		vtav.m[b][b],
+		vtav.m[b][b],
+		vtav.m[b][b]);
 
 	static const __m128 zeros = _mm_set1_ps(0.f);
 	static const __m128 ones  = _mm_set1_ps(1.f);
@@ -216,21 +218,21 @@ static void rotateq_xy(Mat4x4& vtav, const __m128& c, const __m128& s, const int
 {
 	__m128 u = _mm_set_ps(
 		0.f,
-		vtav.row[a].m128_f32[a],
-		vtav.row[a].m128_f32[a],
-		vtav.row[a].m128_f32[a]);
+		vtav.m[a][a],
+		vtav.m[a][a],
+		vtav.m[a][a]);
 
 	__m128 v = _mm_set_ps(
 		0.f,
-		vtav.row[b].m128_f32[b],
-		vtav.row[b].m128_f32[b],
-		vtav.row[b].m128_f32[b]);
+		vtav.m[b][b],
+		vtav.m[b][b],
+		vtav.m[b][b]);
 
 	__m128 A = _mm_set_ps(
 		0.f,
-		vtav.row[a].m128_f32[b],
-		vtav.row[a].m128_f32[b],
-		vtav.row[a].m128_f32[b]);
+		vtav.m[a][b],
+		vtav.m[a][b],
+		vtav.m[a][b]);
 
 	static const __m128 twos = _mm_set1_ps(2.f);
 
@@ -255,8 +257,8 @@ static void rotateq_xy(Mat4x4& vtav, const __m128& c, const __m128& s, const int
 	__m128 y  = _mm_add_ps(y1, y2);
 
 
-	vtav.row[a].m128_f32[a] = x.m128_f32[0];
-	vtav.row[b].m128_f32[b] = y.m128_f32[0];
+	vtav.m[a][a] = _mm_cvtss_f32(x);
+	vtav.m[b][b] = _mm_cvtss_f32(y);
 }
 
 // ----------------------------------------------------------------------------
@@ -264,16 +266,16 @@ static void rotateq_xy(Mat4x4& vtav, const __m128& c, const __m128& s, const int
 static void rotate_xy(Mat4x4& vtav, Mat4x4& v, float c, float s, const int& a, const int& b) 
 {
 	 __m128 simd_u = _mm_set_ps(
-		vtav.row[0].m128_f32[3-b],
-		v.row[2].m128_f32[a],
-		v.row[1].m128_f32[a],
-		v.row[0].m128_f32[a]);
+		vtav.m[0][3-b],
+		v.m[2][a],
+		v.m[1][a],
+		v.m[0][a]);
 
 	__m128 simd_v = _mm_set_ps(
-		vtav.row[1-a].m128_f32[2],
-		v.row[2].m128_f32[b],
-		v.row[1].m128_f32[b],
-		v.row[0].m128_f32[b]);
+		vtav.m[1-a][2],
+		v.m[2][b],
+		v.m[1][b],
+		v.m[0][b]);
 
 	__m128 simd_c = _mm_load1_ps(&c);
 	__m128 simd_s = _mm_load1_ps(&s);
@@ -286,17 +288,22 @@ static void rotate_xy(Mat4x4& vtav, Mat4x4& v, float c, float s, const int& a, c
 	__m128 y1 = _mm_mul_ps(simd_c, simd_v);
 	__m128 y = _mm_add_ps(y0, y1);
 
-	v.row[0].m128_f32[a] = x.m128_f32[0];
-	v.row[1].m128_f32[a] = x.m128_f32[1];
-	v.row[2].m128_f32[a] = x.m128_f32[2];
-	vtav.row[0].m128_f32[3-b] = x.m128_f32[3];
+	alignas(16) float xf[4];
+	alignas(16) float yf[4];
+	_mm_store_ps(xf, x);
+	_mm_store_ps(yf, y);
 
-	v.row[0].m128_f32[b] = y.m128_f32[0];
-	v.row[1].m128_f32[b] = y.m128_f32[1];
-	v.row[2].m128_f32[b] = y.m128_f32[2];
-	vtav.row[1-a].m128_f32[2] = y.m128_f32[3];
+	v.m[0][a] = xf[0];
+	v.m[1][a] = xf[1];
+	v.m[2][a] = xf[2];
+	vtav.m[0][3-b] = xf[3];
 
-	vtav.row[a].m128_f32[b] = 0.f;
+	v.m[0][b] = yf[0];
+	v.m[1][b] = yf[1];
+	v.m[2][b] = yf[2];
+	vtav.m[1-a][2] = yf[3];
+
+	vtav.m[a][b] = 0.f;
 }
 
 // ----------------------------------------------------------------------------
@@ -309,36 +316,36 @@ static __m128 svd_solve_sym(Mat4x4& v, const Mat4x4& a)
 	{
 		__m128 c, s;
 
-		if (vtav.row[0].m128_f32[1] != 0.f)
+		if (vtav.m[0][1] != 0.f)
 		{
 			givens_coeffs_sym(c, s, vtav, 0, 1);
 			rotateq_xy(vtav, c, s, 0, 1);
-			rotate_xy(vtav, v, c.m128_f32[1], s.m128_f32[1], 0, 1);
-			vtav.row[0].m128_f32[1] = 0.f;
+			rotate_xy(vtav, v, _mm_cvtss_f32(c), _mm_cvtss_f32(s), 0, 1);
+			vtav.m[0][1] = 0.f;
 		}
 
-		if (vtav.row[0].m128_f32[2] != 0.f)
+		if (vtav.m[0][2] != 0.f)
 		{
 			givens_coeffs_sym(c, s, vtav, 0, 2);
 			rotateq_xy(vtav, c, s, 0, 2);
-			rotate_xy(vtav, v, c.m128_f32[1], s.m128_f32[1], 0, 2);
-			vtav.row[0].m128_f32[2] = 0.f;
+			rotate_xy(vtav, v, _mm_cvtss_f32(c), _mm_cvtss_f32(s), 0, 2);
+			vtav.m[0][2] = 0.f;
 		}
 
-		if (vtav.row[1].m128_f32[2] != 0.f)
+		if (vtav.m[1][2] != 0.f)
 		{
 			givens_coeffs_sym(c, s, vtav, 1, 2);
 			rotateq_xy(vtav, c, s, 1, 2);
-			rotate_xy(vtav, v, c.m128_f32[2], s.m128_f32[2], 1, 2);
-			vtav.row[1].m128_f32[2] = 0.f;
+			rotate_xy(vtav, v, _mm_cvtss_f32(c), _mm_cvtss_f32(s), 1, 2);
+			vtav.m[1][2] = 0.f;
 		}
 	}
 
 	return _mm_set_ps(
 		0.f,
-		vtav.row[2].m128_f32[2],
-		vtav.row[1].m128_f32[1],
-		vtav.row[0].m128_f32[0]);
+		vtav.m[2][2],
+		vtav.m[1][1],
+		vtav.m[0][0]);
 }
 
 // ----------------------------------------------------------------------------
@@ -368,20 +375,20 @@ static void svd_pseudoinverse(Mat4x4& o, const __m128& sigma, const Mat4x4& v)
 	m.row[2] = _mm_mul_ps(v.row[2], invdet);
 	m.row[3] = _mm_set1_ps(0.f);
 
-	o.row[0].m128_f32[0] = vec4_dot(m.row[0], v.row[0]);
-	o.row[0].m128_f32[1] = vec4_dot(m.row[1], v.row[0]);
-	o.row[0].m128_f32[2] = vec4_dot(m.row[2], v.row[0]);
-	o.row[0].m128_f32[3] = 0.f;
+	o.m[0][0] = vec4_dot(m.row[0], v.row[0]);
+	o.m[0][1] = vec4_dot(m.row[1], v.row[0]);
+	o.m[0][2] = vec4_dot(m.row[2], v.row[0]);
+	o.m[0][3] = 0.f;
 
-	o.row[1].m128_f32[0] = vec4_dot(m.row[0], v.row[1]);
-	o.row[1].m128_f32[1] = vec4_dot(m.row[1], v.row[1]);
-	o.row[1].m128_f32[2] = vec4_dot(m.row[2], v.row[1]);
-	o.row[1].m128_f32[3] = 0.f;
+	o.m[1][0] = vec4_dot(m.row[0], v.row[1]);
+	o.m[1][1] = vec4_dot(m.row[1], v.row[1]);
+	o.m[1][2] = vec4_dot(m.row[2], v.row[1]);
+	o.m[1][3] = 0.f;
 
-	o.row[2].m128_f32[0] = vec4_dot(m.row[0], v.row[2]);
-	o.row[2].m128_f32[1] = vec4_dot(m.row[1], v.row[2]);
-	o.row[2].m128_f32[2] = vec4_dot(m.row[2], v.row[2]);
-	o.row[2].m128_f32[3] = 0.f;
+	o.m[2][0] = vec4_dot(m.row[0], v.row[2]);
+	o.m[2][1] = vec4_dot(m.row[1], v.row[2]);
+	o.m[2][2] = vec4_dot(m.row[2], v.row[2]);
+	o.m[2][3] = 0.f;
 
 	o.row[3] = m.row[3];
 }
@@ -447,7 +454,7 @@ float qef_simd_solve(
 	const __m128& pointaccum,
 	__m128& x)
 {
-	const __m128 masspoint = _mm_div_ps(pointaccum, _mm_set1_ps(pointaccum.m128_f32[3]));
+	const __m128 masspoint = _mm_div_ps(pointaccum, _mm_shuffle_ps(pointaccum, pointaccum, _MM_SHUFFLE(3, 3, 3, 3)));
 
 	__m128 p = vec4_mul_m4x4(masspoint, ATA);
 	p = _mm_sub_ps(ATb, p);
@@ -482,10 +489,6 @@ float qef_solve_from_points(
 		qef_simd_add(positions[i], normals[i], ATA, ATb, pointaccum);
 	}
 
-	__declspec(align(16)) float x[4];
-	_mm_store_ps(x, ATb);
-	_mm_set_ps(0.f, x[2], x[1], x[0]);
-	
 	return qef_simd_solve(ATA, ATb, pointaccum, *solved_position);
 }
 
@@ -572,9 +575,11 @@ float qef_solve_from_points_3d(
 	__m128 solved;
 	const float error = qef_solve_from_points(p, n, count, &solved);
 
-	solved_position[0] = solved.m128_f32[0];
-	solved_position[1] = solved.m128_f32[1];
-	solved_position[2] = solved.m128_f32[2];
+	alignas(16) float solved_arr[4];
+	_mm_store_ps(solved_arr, solved);
+	solved_position[0] = solved_arr[0];
+	solved_position[1] = solved_arr[1];
+	solved_position[2] = solved_arr[2];
 	return error;
 }
 

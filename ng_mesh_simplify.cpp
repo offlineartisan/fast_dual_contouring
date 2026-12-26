@@ -7,7 +7,9 @@
 #define QEF_INCLUDE_IMPL
 #include	"qef_simd.h"
 
+#include	<float.h>
 #include	<stdint.h>
+#include	<string.h>
 #include	<algorithm>
 #include	<random>
 
@@ -293,7 +295,7 @@ static int FindValidCollapses(
 			continue;
 		}
 
-		__declspec(align(16)) float pos[4];
+		alignas(16) float pos[4];
 		MeshVertex data[2] = { vMin, vMax };
 
 		float error = qef_solve_from_points_4d_interleaved(&data[0].xyz[0], sizeof(MeshVertex) / sizeof(float), 2, pos);

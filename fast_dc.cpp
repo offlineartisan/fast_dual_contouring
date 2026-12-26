@@ -9,7 +9,11 @@
 #include "qef_simd.h"
 
 #include <glm/glm.hpp>
+#include <float.h>
+#include <math.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <vector>
 
 // ----------------------------------------------------------------------------
 
@@ -51,7 +55,7 @@ using glm::vec2;
 #ifdef _MSC_VER
 #define ALIGN16 __declspec(align(16))
 #else
-#define ALIGN16 __attribute__((aligned(16))
+#define ALIGN16 __attribute__((aligned(16)))
 #endif
 
 // ----------------------------------------------------------------------------
@@ -194,59 +198,158 @@ float FindIntersection(const SuperPrimitiveConfig& config, const vec4& p0, const
 
 // ----------------------------------------------------------------------------
 
+static void EvalDensitySlab(
+	const SuperPrimitiveConfig& config,
+	const int x,
+	float* slab)
+{
+	const int STRIDE = VOXEL_GRID_SIZE + 1;
+	const float scale = 32.f;
+	const float invScale = 1.f / scale;
+
+	const float px = (x - VOXEL_GRID_OFFSET) * invScale;
+	const float dx = fabsf(px) - config.s.x;
+	const float rx = config.r.x;
+	const float ry = config.r.y;
+	const float negRx = -rx;
+	const float negRy = -ry;
+	const float sw = config.s.w;
+	const float sz = config.s.z;
+
+	const __m128 vSignMask = _mm_set1_ps(-0.f);
+	const __m128 vZero = _mm_setzero_ps();
+	const __m128 vInvScale = _mm_set1_ps(invScale);
+	const __m128 vScale = _mm_set1_ps(scale);
+	const __m128 vSz = _mm_set1_ps(sz);
+	const __m128 vRy = _mm_set1_ps(ry);
+	const __m128 vNegRy = _mm_set1_ps(negRy);
+	const __m128 vOffset = _mm_set1_ps(VOXEL_GRID_OFFSET);
+	const __m128 vStep4 = _mm_set1_ps(4.f);
+
+	for (int y = 0; y <= VOXEL_GRID_SIZE; y++)
+	{
+		const float py = (y - VOXEL_GRID_OFFSET) * invScale;
+		const float dy = fabsf(py) - config.s.y;
+
+		const float qx = (dx + rx > 0.f) ? (dx + rx) : 0.f;
+		const float qy = (dy + rx > 0.f) ? (dy + rx) : 0.f;
+		const float maxDxDy = (dx > dy) ? dx : dy;
+		float q = sqrtf(qx * qx + qy * qy) + (negRx < maxDxDy ? negRx : maxDxDy);
+		q = fabsf(q + sw) - sw;
+
+		const float qRy = (q + ry > 0.f) ? (q + ry) : 0.f;
+		const float qRySq = qRy * qRy;
+
+		const __m128 vQ = _mm_set1_ps(q);
+		const __m128 vQRySq = _mm_set1_ps(qRySq);
+
+		float* row = &slab[y * STRIDE];
+		__m128 vz = _mm_sub_ps(_mm_set_ps(3.f, 2.f, 1.f, 0.f), vOffset);
+
+		int z = 0;
+		for (; z + 4 <= STRIDE; z += 4)
+		{
+			const __m128 pz = _mm_mul_ps(vz, vInvScale);
+			const __m128 dz = _mm_sub_ps(_mm_andnot_ps(vSignMask, pz), vSz);
+			const __m128 dzRy = _mm_max_ps(_mm_add_ps(dz, vRy), vZero);
+			const __m128 len = _mm_sqrt_ps(_mm_add_ps(vQRySq, _mm_mul_ps(dzRy, dzRy)));
+			const __m128 tail = _mm_min_ps(vNegRy, _mm_max_ps(vQ, dz));
+			const __m128 res = _mm_mul_ps(_mm_add_ps(len, tail), vScale);
+			_mm_storeu_ps(&row[z], res);
+			vz = _mm_add_ps(vz, vStep4);
+		}
+
+		for (; z < STRIDE; z++)
+		{
+			const float pz = (z - VOXEL_GRID_OFFSET) * invScale;
+			const float dz = fabsf(pz) - sz;
+			const float dzRy = (dz + ry > 0.f) ? (dz + ry) : 0.f;
+			const float maxQDz = (q > dz) ? q : dz;
+			const float tail = (negRy < maxQDz) ? negRy : maxQDz;
+			row[z] = (sqrtf(qRySq + dzRy * dzRy) + tail) * scale;
+		}
+	}
+}
+
+// ----------------------------------------------------------------------------
+
 static void FindActiveVoxels(
 	const SuperPrimitiveConfig& config,
 	VoxelIDSet& activeVoxels,
 	EdgeInfoMap& activeEdges)
 {
+	const int STRIDE = VOXEL_GRID_SIZE + 1;
+	std::vector<float> curSlab(STRIDE * STRIDE);
+	std::vector<float> nextSlab(STRIDE * STRIDE);
+
+	EvalDensitySlab(config, 0, curSlab.data());
+
 	for (int x = 0; x < VOXEL_GRID_SIZE; x++)
-	for (int y = 0; y < VOXEL_GRID_SIZE; y++)
-	for (int z = 0; z < VOXEL_GRID_SIZE; z++)
 	{
-		const ivec4 idxPos(x, y, z, 0);
-		const vec4 p = vec4(x - VOXEL_GRID_OFFSET, y - VOXEL_GRID_OFFSET, z - VOXEL_GRID_OFFSET, 1.f);
+		EvalDensitySlab(config, x + 1, nextSlab.data());
 
-		for (int axis = 0; axis < 3; axis++)
+		for (int y = 0; y < VOXEL_GRID_SIZE; y++)
 		{
-			const vec4 q = p + AXIS_OFFSET[axis];
+			const float* curRow = &curSlab[y * STRIDE];
+			const float* curRowY1 = &curSlab[(y + 1) * STRIDE];
+			const float* nextRow = &nextSlab[y * STRIDE];
 
-			const float pDensity = Density(config, p);
-			const float qDensity = Density(config, q);
-
-			const bool zeroCrossing = 
-				pDensity >= 0.f && qDensity < 0.f ||
-			    pDensity < 0.f && qDensity >= 0.f;
-			if (!zeroCrossing)
+			for (int z = 0; z < VOXEL_GRID_SIZE; z++)
 			{
-				continue;
-			}
+				const float pDensity = curRow[z];
+				const float qDensities[3] = { nextRow[z], curRowY1[z], curRow[z + 1] };
+				const bool pNeg = pDensity < 0.f;
 
-			const float t = FindIntersection(config, p, q);
-			const vec4 pos = vec4(glm::mix(glm::vec3(p), glm::vec3(q), t), 1.f);
+				const bool cross0 = pNeg != (qDensities[0] < 0.f);
+				const bool cross1 = pNeg != (qDensities[1] < 0.f);
+				const bool cross2 = pNeg != (qDensities[2] < 0.f);
+				if (!(cross0 | cross1 | cross2))
+				{
+					continue;
+				}
 
-			const float H = 0.001f;
-			const auto normal = glm::normalize(vec4(
-				Density(config, pos + vec4(H, 0.f, 0.f, 0.f)) - Density(config, pos - vec4(H, 0.f, 0.f, 0.f)), 
-				Density(config, pos + vec4(0.f, H, 0.f, 0.f)) - Density(config, pos - vec4(0.f, H, 0.f, 0.f)), 
-				Density(config, pos + vec4(0.f, 0.f, H, 0.f)) - Density(config, pos - vec4(0.f, 0.f, H, 0.f)), 
-				0.f));
+				const ivec4 idxPos(x, y, z, 0);
+				const vec4 p = vec4(x - VOXEL_GRID_OFFSET, y - VOXEL_GRID_OFFSET, z - VOXEL_GRID_OFFSET, 1.f);
+				const bool crossings[3] = { cross0, cross1, cross2 };
 
-			EdgeInfo info;
-			info.pos = pos;
-			info.normal = normal;
-			info.winding = pDensity >= 0.f;
+				for (int axis = 0; axis < 3; axis++)
+				{
+					if (!crossings[axis])
+					{
+						continue;
+					}
 
-			const auto code = EncodeAxisUniqueID(axis, x, y, z);
-			activeEdges[code] = info;
+					const vec4 q = p + AXIS_OFFSET[axis];
+					const float t = FindIntersection(config, p, q);
+					const vec4 pos = vec4(glm::mix(glm::vec3(p), glm::vec3(q), t), 1.f);
 
-			const auto edgeNodes = EDGE_NODE_OFFSETS[axis];
-			for (int i = 0; i < 4; i++)
-			{
-				const auto nodeIdxPos = idxPos - edgeNodes[i];
-				const auto nodeID = EncodeVoxelUniqueID(nodeIdxPos);
-				activeVoxels.insert(nodeID);
+					const float H = 0.001f;
+					const auto normal = glm::normalize(vec4(
+						Density(config, pos + vec4(H, 0.f, 0.f, 0.f)) - Density(config, pos - vec4(H, 0.f, 0.f, 0.f)), 
+						Density(config, pos + vec4(0.f, H, 0.f, 0.f)) - Density(config, pos - vec4(0.f, H, 0.f, 0.f)), 
+						Density(config, pos + vec4(0.f, 0.f, H, 0.f)) - Density(config, pos - vec4(0.f, 0.f, H, 0.f)), 
+						0.f));
+
+					EdgeInfo info;
+					info.pos = pos;
+					info.normal = normal;
+					info.winding = !pNeg;
+
+					const auto code = EncodeAxisUniqueID(axis, x, y, z);
+					activeEdges[code] = info;
+
+					const auto edgeNodes = EDGE_NODE_OFFSETS[axis];
+					for (int i = 0; i < 4; i++)
+					{
+						const auto nodeIdxPos = idxPos - edgeNodes[i];
+						const auto nodeID = EncodeVoxelUniqueID(nodeIdxPos);
+						activeVoxels.insert(nodeID);
+					}
+				}
 			}
 		}
+
+		curSlab.swap(nextSlab);
 	}
 }
 
@@ -258,6 +361,7 @@ static void GenerateVertexData(
 	VoxelIndexMap& vertexIndices,
 	MeshBuffer* buffer)
 {
+	vertexIndices.reserve(voxels.size());
 	MeshVertex* vert = &buffer->vertices[0];
 
 	int idxCounter = 0;
@@ -287,7 +391,7 @@ static void GenerateVertexData(
 		ALIGN16 vec4 nodePos;
 		qef_solve_from_points_4d(&p[0].x, &n[0].x, idx, &nodePos.x);
 
-		vec4 nodeNormal;
+		vec4 nodeNormal(0.f);
 		for (int i = 0; i < idx; i++)
 		{
 			nodeNormal += n[i];
@@ -318,7 +422,6 @@ static void GenerateTriangles(
 		const auto& edge = pair.first;
 		const auto& info = pair.second;
 
-		const ivec4 basePos = DecodeVoxelUniqueID(edge);
 		const int axis = (edge >> 30) & 0xff;
 
 		const int nodeID = edge & ~0xc0000000;
